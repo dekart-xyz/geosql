@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "geosql"
-version = "0.39.0"
+version = "0.40.0"
 description = "Install GeoSQL instructions into local AI CLIs."
 readme = "README.md"
 license = "MIT"
@@ -19,9 +19,6 @@ include = [
   "/geosql/**",
 ]
 
-# Skill files live at skills/geosql/ (Claude Code plugin convention).
-# Ship them inside the wheel under geosql/ so the installed CLI reads from
-# its own package dir and editable installs fall back to skills/geosql/.
+# Keep the same skill directory layout in wheels and source checkouts.
 [tool.hatch.build.targets.wheel.force-include]
-"skills/geosql/SKILL.md" = "geosql/SKILL.md"
-"skills/geosql/references" = "geosql/references"
+"skills" = "geosql/skills"

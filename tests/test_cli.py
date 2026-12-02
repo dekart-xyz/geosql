@@ -19,6 +19,44 @@ def temp_home():
 
 
 class CliInstallTest(unittest.TestCase):
+    def test_every_host_installs_both_skills_and_removes_old_files(self):
+        hosts = {
+            "claude": ".claude/skills",
+            "codex": ".codex/skills",
+            "copilot": ".copilot/skills",
+            "opencode": ".config/opencode/skills",
+            "vibe": ".vibe/skills",
+        }
+        for host, relative in hosts.items():
+            with self.subTest(host=host), temp_home() as home:
+                install = getattr(cli, f"install_{host}_skill")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(install(), 0)
+                    for name, source in cli.skill_dirs().items():
+                        target = home / relative / name
+                        self.assertEqual((target / "SKILL.md").read_bytes(), (source / "SKILL.md").read_bytes())
+                        obsolete = target / "references" / "removed-upstream.md"
+                        obsolete.parent.mkdir(exist_ok=True)
+                        obsolete.write_text("old reference")
+                    self.assertEqual(install(), 0)
+                for name in ("geosql", "ev-benchmark"):
+                    self.assertFalse((home / relative / name / "references/removed-upstream.md").exists())
+                self.assertTrue((home / relative / "ev-benchmark/references/ev-benchmark-sql.md").is_file())
+
+    @unittest.skipIf(os.name == "nt", "symlinks require extra privileges on Windows")
+    def test_install_replaces_skill_symlink_without_modifying_its_source(self):
+        with temp_home() as home, tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            (source / "SKILL.md").write_text("user copy")
+            target = home / ".codex/skills/geosql"
+            target.parent.mkdir(parents=True)
+            target.symlink_to(source, target_is_directory=True)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.install_codex_skill(), 0)
+            self.assertFalse(target.is_symlink())
+            self.assertEqual((source / "SKILL.md").read_text(), "user copy")
+            self.assertEqual((target / "SKILL.md").read_bytes(), (cli.skill_dirs()["geosql"] / "SKILL.md").read_bytes())
+
     def test_parser_accepts_vibe_target(self):
         args = cli.build_parser().parse_args(["install", "vibe"])
 
@@ -208,12 +246,12 @@ class CliInstallTest(unittest.TestCase):
         install.assert_called_once_with()
 
     def test_skill_is_user_invocable(self):
-        skill_text = cli.ROOT_SKILL_FILE.read_text(encoding="utf-8")
+        skill_text = (cli.skill_dirs()["geosql"] / "SKILL.md").read_text(encoding="utf-8")
 
         self.assertIn("user-invocable: true", skill_text)
 
     def test_skill_documents_snapshot_viewport_params(self):
-        skill_text = cli.ROOT_SKILL_FILE.read_text(encoding="utf-8")
+        skill_text = (cli.skill_dirs()["geosql"] / "SKILL.md").read_text(encoding="utf-8")
 
         self.assertIn("`create_report_snapshot`", skill_text)
         for argument in ("`zoom`", "`lat`", "`lon`"):

@@ -2,7 +2,7 @@
 """Pre-push release helper for main branch.
 
 Behavior on push to main:
-1) Rebuild geosql.skill and commit if changed
+1) Rebuild skill packages and commit if changed
 2) Bump minor version in pyproject.toml and commit
 3) Build + publish to PyPI via twine
 4) Exit non-zero so user re-runs push with the new commits
@@ -194,15 +194,15 @@ def main():
 
     # 1) Build .skill and commit if changed
     run([sys.executable, str(SKILL_BUILDER)])
-    skill_committed = commit_if_needed(["geosql.skill"], "chore(skill): rebuild geosql.skill")
+    skill_committed = commit_if_needed(["geosql.skill", "ev-benchmark.skill"], "chore(skill): rebuild skill packages")
     if skill_committed:
-        print("[pre-push] committed updated geosql.skill")
+        print("[pre-push] committed updated skill packages")
 
     # 2) Bump minor version, sync marketplace manifest, and commit separately
     new_version = bump_minor_version()
     sync_manifest_versions(new_version)
     version_committed = commit_if_needed(
-        ["pyproject.toml", ".claude-plugin/marketplace.json"],
+        ["pyproject.toml", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json"],
         f"chore(release): bump version to {new_version}",
     )
     if version_committed:

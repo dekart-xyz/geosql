@@ -128,6 +128,57 @@ def run_in_pty(command, env, input_bytes=b"\r", timeout=30):
 
 
 class InstallerE2ETest(unittest.TestCase):
+    def check_host_install(self, host, relative):
+        self.assertEqual(os.environ.get("GEOSQL_INSTALLER_E2E_CONTAINER"), "1")
+        self.assertTrue(Path("/.dockerenv").is_file(), "installer E2E must run inside Docker")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            environment = root / "venv"
+            venv.EnvBuilder(with_pip=False).create(environment)
+            scripts = environment / "bin"
+            dekart = scripts / "dekart"
+            dekart.write_text("#!/bin/sh\nexit 0\n")
+            dekart.chmod(0o755)
+            home = root / "home"
+            target = home / relative
+            unrelated = target / "user-skill/SKILL.md"
+            unrelated.parent.mkdir(parents=True)
+            unrelated.write_text("keep me")
+            env = os.environ.copy()
+            env.update({
+                "HOME": str(home), "VIBE_HOME": str(home / ".vibe"),
+                "DO_NOT_TRACK": "1", "PYTHONPATH": str(ROOT),
+                "PATH": os.pathsep.join([str(scripts), "/usr/bin", "/bin"]),
+            })
+            command = [str(scripts / "python"), "-m", "geosql.cli", "install", host]
+            for attempt in range(2):
+                result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                for name in ("geosql", "ev-benchmark"):
+                    source = ROOT / "skills" / name
+                    installed = target / name
+                    expected = {p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()}
+                    actual = {p.relative_to(installed): p.read_bytes() for p in installed.rglob("*") if p.is_file()}
+                    self.assertEqual(actual, expected)
+                    if attempt == 0:
+                        (installed / "references/removed-upstream.md").write_text("old reference")
+            self.assertEqual(unrelated.read_text(), "keep me")
+
+    def test_claude_installs_both_skills(self):
+        self.check_host_install("claude", ".claude/skills")
+
+    def test_codex_installs_both_skills(self):
+        self.check_host_install("codex", ".codex/skills")
+
+    def test_copilot_installs_both_skills(self):
+        self.check_host_install("copilot", ".copilot/skills")
+
+    def test_opencode_installs_both_skills(self):
+        self.check_host_install("opencode", ".config/opencode/skills")
+
+    def test_vibe_installs_both_skills(self):
+        self.check_host_install("vibe", ".vibe/skills")
+
     def test_vibe_install_bootstraps_dekart_when_environment_has_no_pip(self):
         self.assertEqual(os.environ.get("GEOSQL_INSTALLER_E2E_CONTAINER"), "1")
         self.assertTrue(Path("/.dockerenv").is_file(), "installer E2E must run inside Docker")
@@ -168,6 +219,7 @@ class InstallerE2ETest(unittest.TestCase):
             self.assertEqual(code, 0, output)
             self.assertLess(output.index("-m ensurepip --upgrade"), output.index("Select [1-2]"), output)
             self.assertTrue((vibe_home / "skills" / "geosql" / "SKILL.md").is_file(), output)
+            self.assertTrue((vibe_home / "skills/ev-benchmark/references/ev-benchmark-sql.md").is_file(), output)
             self.assertTrue((scripts / "dekart").is_file(), output)
             self.assertTrue(state.is_file(), output)
             ready = subprocess.run(
