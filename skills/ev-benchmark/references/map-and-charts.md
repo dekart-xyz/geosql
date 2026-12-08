@@ -45,12 +45,12 @@ Kepler gives ordinal colours to the values present in the data, sorted by name. 
     ],
     "filters": [{"id": "arcs", "dataId": ["<pairs>"], "name": ["arc"], "type": "range", "value": [1, 1]}],
     "interactionConfig": {"tooltip": {"enabled": true, "fieldsToShow": {
-      "<points>": ["station", "city", "kwh_charger_day", "kwh_station_day", "kwh_charger_vs_median", "kwh_station_vs_median", "percentile_charger", "percentile_station", "percentile_both", "busy_hours_pct", "local_share_pct", "price_eur_kwh", "why_unknown", "competitor", "operator", "distance_km", "vs_this_competitor"],
+      "<points>": ["Station", "Operator", "Comparison", "kWh_per_charger_day", "kWh_per_station_day", "Price_EUR_kWh"],
       "<pairs>": ["vs_this_competitor", "competitor", "operator", "kwh_charger_day", "kwh_station_day", "kwh_charger_gap", "price_eur_kwh", "places_250m", "motorway_km", "out_of_service_pct", "power_kw", "chargers"]}}}
   }}}
 ```
 
-`fieldsToShow` entries are `{"name": "<column>"}`. Points rows fill only their own tooltip columns, so an operator station and a competitor each show their own fields.
+`fieldsToShow` entries are `{"name": "<column>"}`. A tooltip field shows its label even when empty, so list only columns filled on every row of the dataset.
 
 ## Charts
 

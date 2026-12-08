@@ -257,30 +257,29 @@ GROUP BY 1 ORDER BY shared_stations DESC
 
 ## points
 
-Operator stations and their shown competitors (see `pv`), in one dataset, so both point layers share one size scale. Each layer reads its own coordinates; the other pair is empty. The columns from `vs_nearby` to `vs_this_competitor` are the tooltip, filled only on the rows they describe. `size` is kWh per station per day capped at the 95th percentile, so a few very busy sites do not shrink every other point.
+Operator stations and their shown competitors (see `pv`), in one dataset, so both point layers share one size scale. Each layer reads its own coordinates; the other pair is empty. The columns from `Station` to `Comparison` are the tooltip of both layers, filled on every row (see map-and-charts.md). `size` is kWh per station per day capped at the 95th percentile, so a few very busy sites do not shrink every other point.
 
 ```sql
 , pts AS (
-  SELECT a.* EXCEPT (station_id, vs_nearby), a.vs_nearby,
-    ROUND(l.kwh_charger_day, 1) AS kwh_charger_day, ROUND(l.kwh_station_day) AS kwh_station_day,
-    l.name AS station, l.city, a.vs_median_charger AS kwh_charger_vs_median, a.vs_median_station AS kwh_station_vs_median,
-    a.pct_charger AS percentile_charger, a.pct_station AS percentile_station, a.pct_both AS percentile_both,
-    ROUND(b.busy_hours_pct, 1) AS busy_hours_pct, ROUND(l.local_share_pct, 1) AS local_share_pct,
-    ROUND(l.price, 2) AS price_eur_kwh, l.why_unknown,
-    CAST(NULL AS STRING) AS competitor, CAST(NULL AS STRING) AS operator, CAST(NULL AS FLOAT64) AS distance_km,
-    CAST(NULL AS STRING) AS vs_this_competitor,
+  SELECT a.* EXCEPT (station_id, vs_nearby), a.vs_nearby, CAST(NULL AS STRING) AS vs_this_competitor,
+    IFNULL(l.name, 'unnamed') AS Station, l.operator_label AS Operator,
+    IFNULL(FORMAT('%.1f', l.kwh_charger_day), 'no data') AS kWh_per_charger_day,
+    IFNULL(FORMAT('%.0f', l.kwh_station_day), 'no data') AS kWh_per_station_day, l.kwh_station_day,
+    IFNULL(FORMAT('%.2f', l.price), 'not published') AS Price_EUR_kWh,
+    IFNULL(CONCAT('Unknown: ', l.why_unknown), CONCAT('vs nearby median: ', a.vs_nearby)) AS Comparison,
     l.lat AS op_lat, l.lng AS op_lng, CAST(NULL AS FLOAT64) AS comp_lat, CAST(NULL AS FLOAT64) AS comp_lng
-  FROM lbl l JOIN lab a USING (station_id) LEFT JOIN busy b USING (station_id)
+  FROM lbl l JOIN lab a USING (station_id)
   UNION ALL
-  SELECT a.* EXCEPT (station_id, vs_nearby), NULL,
-    ROUND(p.kwh_charger_day, 1), ROUND(p.kwh_station_day),
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-    p.competitor, p.competitor_operator, ROUND(p.km, 1), p.vs_this_competitor,
+  SELECT a.* EXCEPT (station_id, vs_nearby), NULL, p.vs_this_competitor,
+    CONCAT(IFNULL(p.competitor, 'unnamed'), ', ', FORMAT('%.1f', p.km), ' km away'), p.competitor_operator,
+    FORMAT('%.1f', p.kwh_charger_day), FORMAT('%.0f', p.kwh_station_day), p.kwh_station_day,
+    IFNULL(FORMAT('%.2f', p.price), 'not published'),
+    CONCAT(t.operator, ' vs this one: ', p.vs_this_competitor),
     NULL, NULL, p.to_lat, p.to_lng
-  FROM pv p JOIN lab a USING (station_id)
+  FROM pv p JOIN lab a USING (station_id), t
   WHERE p.shown = 1
 )
-SELECT *, LEAST(IFNULL(kwh_station_day, 0), PERCENTILE_DISC(kwh_station_day, 0.95) OVER ()) AS size
+SELECT * EXCEPT (kwh_station_day), LEAST(IFNULL(kwh_station_day, 0), PERCENTILE_DISC(kwh_station_day, 0.95) OVER ()) AS size
 FROM pts
 ```
 
