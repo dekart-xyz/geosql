@@ -43,7 +43,6 @@ Kepler gives ordinal colours to the values present in the data, sorted by name. 
        "visualChannels": {"colorField": {"name": "vs_this_competitor", "type": "string"}, "colorScale": "ordinal",
          "sizeField": {"name": "size", "type": "real"}, "sizeScale": "sqrt"}}
     ],
-    "filters": [{"id": "arcs", "dataId": ["<pairs>"], "name": ["arc"], "type": "range", "value": [1, 1]}],
     "interactionConfig": {"tooltip": {"enabled": true, "fieldsToShow": {
       "<points>": ["Station", "Operator", "Comparison", "kWh_per_charger_day", "kWh_per_station_day", "Price_EUR_kWh"],
       "<pairs>": ["vs_this_competitor", "competitor", "operator", "kwh_charger_day", "kwh_station_day", "kwh_charger_gap", "price_eur_kwh", "places_250m", "motorway_km", "out_of_service_pct", "power_kw", "chargers"]}}}
@@ -73,5 +72,6 @@ All on `<stations>`; every count-plot sorts `value-desc` with `maxBars` 10, ever
 | geosql-price | count-plot | Price vs median | `price_vs_median` |
 | geosql-pct-charger | histogram | Percentile kWh/charger | `pct_charger` |
 | geosql-pct-station | histogram | Percentile kWh/station | `pct_station` |
+| geosql-band | count-plot | Type | `band`; only when AC stations are included |
 
 Numbers have 0 decimals unless stated.

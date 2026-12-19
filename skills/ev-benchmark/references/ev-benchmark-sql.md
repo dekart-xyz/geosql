@@ -1,16 +1,17 @@
 # ev-benchmark SQL (BigQuery)
 
-Each output query is the base plus that output's part. Set the parameters in `p`: `area_id` is an Overture `division_area` id when the user limits the operator's stations to an area, else NULL. Tables are in `dekart-ev-public-data`; for other tables with the same columns, change the names.
+Each output query is the base plus that output's part. Set the parameters in `p`: `month` is the first day of a published month in `station_month`; `area_id` is an Overture `division_area` id when the user limits the operator's stations to an area, else NULL. Tables are in `dekart-ev-public-data`; for other tables with the same columns, change the names.
 
 ## Base
 
 ```sql
 WITH p AS (
-  SELECT 'operator name' AS operator, DATE '2026-11-05' AS d0, DATE '2026-11-29' AS d1,
-    CAST(NULL AS STRING) AS area_id
+  SELECT 'operator name' AS operator, DATE '2026-11-01' AS month,
+    CAST(NULL AS STRING) AS area_id,
+    FALSE AS with_ac  -- TRUE when the user asks for AC stations too
 ),
 t AS (
-  SELECT *, TIMESTAMP(d0, 'Europe/Berlin') AS t0, TIMESTAMP(DATE_ADD(d1, INTERVAL 1 DAY), 'Europe/Berlin') AS t1 FROM p
+  SELECT *, TIMESTAMP(month, 'Europe/Berlin') AS t0, TIMESTAMP(DATE_ADD(month, INTERVAL 1 MONTH), 'Europe/Berlin') AS t1 FROM p
 ),
 area AS (
   SELECT d.geometry FROM `dekart-ev-public-data.overture_eu.division_area` d, p WHERE d.id = p.area_id
@@ -18,68 +19,53 @@ area AS (
 st AS (
   SELECT s.station_id, s.name, s.city, s.source, s.geog, s.latitude AS lat, s.longitude AS lng,
     s.operator, s.owner_name, COALESCE(s.operator, s.owner_name, 'unknown') AS operator_label,
-    s.charge_point_count, s.dc_charge_point_count, s.max_power_kw,
+    s.charge_point_count, s.max_power_kw,
     IFNULL(LOWER(s.operator) LIKE CONCAT('%', LOWER(t.operator), '%'), FALSE)
       OR IFNULL(LOWER(s.owner_name) LIKE CONCAT('%', LOWER(t.operator), '%'), FALSE) AS is_op,
-    CASE WHEN s.dc_charge_point_count = 0 THEN 'AC'
+    -- a station is the AC chargers or the DC chargers of one site
+    CASE WHEN NOT s.is_dc THEN 'AC'
          WHEN s.max_power_kw >= 150 THEN 'DC 150 kW+' ELSE 'DC under 150 kW' END AS band,
     -- the area limits which operator stations are benchmarked; competitors may lie outside it
     t.area_id IS NULL OR IFNULL(ST_INTERSECTS(s.geog, a.geometry), FALSE) AS in_area
-  FROM `dekart-ev-public-data.ev_charging_v1.stations` s CROSS JOIN t LEFT JOIN area a ON TRUE
-  WHERE s.charge_point_count > 0
+  FROM `dekart-ev-public-data.ev_charging_v1_de.stations` s CROSS JOIN t LEFT JOIN area a ON TRUE
+  WHERE s.charge_point_count > 0 AND (t.with_ac OR s.is_dc)
 ),
-day AS (
-  SELECT m.station_id, m.local_date, m.occupied_minutes AS occ, m.available_minutes AS free,
-    m.out_of_service_minutes AS oos, m.estimated_kwh AS kwh, m.estimated_sessions AS sessions
-  FROM `dekart-ev-public-data.ev_charging_v1.station_daily_metrics` m, t
-  WHERE m.local_date BETWEEN t.d0 AND t.d1
-),
-dm AS (
-  -- days without published kWh count neither as kWh nor as known time
-  SELECT station_id, SUM(occ + free) AS live_min,
-    SUM(IF(kwh IS NOT NULL, occ + free + oos, 0)) AS known_min,
-    SUM(IF(kwh IS NOT NULL, occ, 0)) AS occ_min, SUM(IF(kwh IS NOT NULL, oos, 0)) AS oos_min,
-    SUM(kwh) AS kwh, SUM(IF(kwh IS NOT NULL, sessions, 0)) AS sessions
-  FROM day GROUP BY station_id
-),
-dc AS (
-  -- DC stations count only their DC charge points, so AC energy at the same site is left out
-  SELECT cp.station_id, SUM(cs.estimated_kwh) AS kwh, COUNT(*) AS sessions
-  FROM `dekart-ev-public-data.ev_charging_v1.charging_sessions` cs
-  JOIN `dekart-ev-public-data.ev_charging_v1.charge_points` cp USING (charge_point_id)
-  JOIN day d ON d.station_id = cp.station_id AND d.local_date = DATE(cs.start_at, 'Europe/Berlin') AND d.kwh IS NOT NULL, t
-  WHERE cp.is_dc AND cs.start_at >= t.t0 AND cs.start_at < t.t1
-  GROUP BY cp.station_id
+mo AS (
+  -- the published month: estimates with unknown time filled
+  SELECT m.station_id, m.days, m.known_percent, m.estimated_kwh AS kwh, m.estimated_sessions AS sessions,
+    m.estimated_utilisation AS utilisation
+  FROM `dekart-ev-public-data.ev_charging_v1_de.station_month` m, t
+  WHERE m.month = t.month
 ),
 j AS (
-  SELECT s.*, IFNULL(dm.live_min, 0) AS live_min, IFNULL(dm.known_min, 0) AS known_min,
-    IFNULL(dm.occ_min, 0) AS occ_min, IFNULL(dm.oos_min, 0) AS oos_min,
-    IF(s.band = 'AC', s.charge_point_count, s.dc_charge_point_count) AS chargers,
-    IFNULL(dm.known_min, 0) / (1440 * s.charge_point_count) AS known_days,
-    IF(s.band = 'AC', IFNULL(dm.kwh, 0), IFNULL(dc.kwh, 0)) AS kwh,
-    IF(s.band = 'AC', IFNULL(dm.sessions, 0), IFNULL(dc.sessions, 0)) AS sessions
-  FROM st s LEFT JOIN dm USING (station_id) LEFT JOIN dc USING (station_id)
+  -- live: the station reported a usable status in the month
+  SELECT s.*, IFNULL(mo.known_percent, 0) > 0 AS live,
+    s.charge_point_count AS chargers,
+    IFNULL(mo.days * mo.known_percent / 100, 0) AS known_days,
+    IFNULL(mo.days, 0) AS days, IFNULL(mo.kwh, 0) AS kwh, IFNULL(mo.sessions, 0) AS sessions,
+    IFNULL(mo.utilisation, 0) AS utilisation
+  FROM st s LEFT JOIN mo USING (station_id)
 ),
 dup AS (
   -- a never-live station is a copy when another source has a live station within 150 m
   SELECT DISTINCT a.station_id FROM j a JOIN j b
     ON a.source != b.source AND ST_DWITHIN(a.geog, b.geog, 150)
-  WHERE a.live_min = 0 AND b.live_min > 0
+  WHERE NOT a.live AND b.live
 ),
 k AS (
   SELECT j.*,
-    SAFE_DIVIDE(kwh, known_days * chargers) AS kwh_charger_day,
-    SAFE_DIVIDE(kwh, known_days) AS kwh_station_day,
-    SAFE_DIVIDE(sessions, known_days * chargers) AS sessions_charger_day,
-    -- a DC station occupied 30%+ of the time but selling little has a charger stuck in one status
-    band != 'AC' AND SAFE_DIVIDE(occ_min, known_min) >= 0.3
-      AND IFNULL(SAFE_DIVIDE(kwh, occ_min / 60), 0) < 15 AS stuck
+    SAFE_DIVIDE(kwh, days * chargers) AS kwh_charger_day,
+    SAFE_DIVIDE(kwh, days) AS kwh_station_day,
+    SAFE_DIVIDE(sessions, days * chargers) AS sessions_charger_day,
+    -- a DC station in use 30%+ of the time but selling under 15 kWh per hour in use has a charger stuck in one status
+    band != 'AC' AND utilisation >= 30
+      AND IFNULL(SAFE_DIVIDE(kwh, utilisation / 100 * days * 24 * chargers), 0) < 15 AS stuck
   FROM j WHERE station_id NOT IN (SELECT station_id FROM dup)
 ),
 near AS (
   -- the operator's stations and every station that can be their competitor
   SELECT c.* FROM k c
-  WHERE c.is_op OR (c.live_min > 0 AND c.known_days > 0 AND NOT c.stuck
+  WHERE c.is_op OR (c.live AND NOT c.stuck
     AND EXISTS (SELECT 1 FROM k o WHERE o.is_op AND o.in_area AND o.band = c.band AND ST_DWITHIN(o.geog, c.geog, 10000)))
 ),
 mw AS (
@@ -90,17 +76,28 @@ mw AS (
 ),
 cp_price AS (
   SELECT c.station_id, c.is_dc, MIN(p.price_eur_per_kwh_incl_vat) AS eur
-  FROM `dekart-ev-public-data.ev_charging_v1.prices` p
-  JOIN `dekart-ev-public-data.ev_charging_v1.charge_points` c USING (charge_point_id)
+  FROM `dekart-ev-public-data.ev_charging_v1_de.prices` p
+  JOIN `dekart-ev-public-data.ev_charging_v1_de.charge_points` c USING (charge_point_id)
   WHERE p.valid_to IS NULL AND p.price_eur_per_kwh_incl_vat BETWEEN 0.20 AND 1.50
-    AND p.start_time IS NULL AND p.end_time IS NULL AND p.day_of_week IS NULL
+    AND p.start_time IS NULL AND p.end_time IS NULL
     AND p.min_duration_minutes IS NULL AND p.max_duration_minutes IS NULL
   GROUP BY c.station_id, c.charge_point_id, c.is_dc
 ),
+oos AS (
+  -- share of the known status time in the month that chargers reported out of order or inoperative
+  SELECT i.station_id,
+    100 * SAFE_DIVIDE(SUM(IF(i.status IN ('OUTOFORDER', 'INOPERATIVE'), x.minutes, 0)), SUM(x.minutes)) AS oos_pct
+  FROM `dekart-ev-public-data.ev_charging_v1_de.charge_point_status_intervals` i, t,
+    UNNEST([STRUCT(TIMESTAMP_DIFF(LEAST(i.end_at, t.t1), GREATEST(i.start_at, t.t0), SECOND) / 60 AS minutes)]) x
+  WHERE i.end_at > t.t0 AND i.start_at < t.t1
+    AND i.status IN ('AVAILABLE', 'CHARGING', 'BLOCKED', 'RESERVED', 'OUTOFORDER', 'INOPERATIVE')
+    AND i.station_id IN (SELECT station_id FROM near)
+  GROUP BY i.station_id
+),
 n2 AS (
-  SELECT n.*, IFNULL(mw.motorway_km, 30) AS motorway_km, 100 * SAFE_DIVIDE(n.oos_min, n.known_min) AS oos_pct,
-    (SELECT MIN(cp.eur) FROM cp_price cp WHERE cp.station_id = n.station_id AND cp.is_dc = (n.band != 'AC')) AS price
-  FROM near n LEFT JOIN mw USING (station_id)
+  SELECT n.*, IFNULL(mw.motorway_km, 30) AS motorway_km, oos.oos_pct,
+    (SELECT MIN(cp.eur) FROM cp_price cp WHERE cp.station_id = n.station_id) AS price
+  FROM near n LEFT JOIN mw USING (station_id) LEFT JOIN oos USING (station_id)
 ),
 op AS (
   -- the 10 km radius is for DC stations: AC drivers do not detour from a motorway
@@ -116,7 +113,7 @@ pairs AS (
     ROW_NUMBER() OVER (PARTITION BY o.station_id ORDER BY c.kwh_charger_day DESC, c.station_id) AS rank
   FROM op o JOIN n2 c ON NOT c.is_op AND c.band = o.band
     AND ST_DWITHIN(o.geog, c.geog, IF(o.motorway_site, 10000, 3000))
-  WHERE o.live_min > 0
+  WHERE o.live
 ),
 peer AS (
   SELECT station_id, COUNT(*) AS competitors,
@@ -133,11 +130,11 @@ res AS (
     pe.pct_charger, pe.pct_station, (pe.pct_charger + pe.pct_station) / 2 AS pct_both,
     100 * SAFE_DIVIDE(o.kwh_station_day, o.kwh_station_day + IFNULL(pe.competitors_kwh_station_day, 0)) AS local_share_pct,
     NULLIF(ARRAY_TO_STRING([
-      IF(o.live_min = 0, 'never live', NULL),
-      IF(o.live_min > 0 AND IFNULL(pe.competitors, 0) < 3, 'under 3 competitors', NULL),
-      IF(o.live_min > 0 AND o.known_days < 14, 'under 14 days of data', NULL),
-      IF(o.live_min > 0 AND pe.med_charger = 0, 'competitors sell nothing', NULL),
-      IF(o.live_min > 0 AND o.stuck, 'charger stuck in one status', NULL)], '; '), '') AS why_unknown
+      IF(NOT o.live, 'never live', NULL),
+      IF(o.live AND IFNULL(pe.competitors, 0) < 3, 'under 3 competitors', NULL),
+      IF(o.live AND o.known_days < 14, 'under 14 days of data', NULL),
+      IF(o.live AND pe.med_charger = 0, 'competitors sell nothing', NULL),
+      IF(o.live AND o.stuck, 'charger stuck in one status', NULL)], '; '), '') AS why_unknown
   FROM op o LEFT JOIN peer pe USING (station_id)
 ),
 -- comparing two values: '+' at 1.3 times or more, '-' at 0.7 times or less, '=' between
@@ -159,7 +156,7 @@ lbl AS (
 ),
 lab AS (
   -- the chart fields; points and pairs carry them too, so a chart filter reaches every map layer
-  SELECT l.station_id, l.name AS station_name,
+  SELECT l.station_id, l.name AS station_name, l.band,
     IFNULL(tc.label, 'Unknown') AS vs_median_charger, IFNULL(ts.label, 'Unknown') AS vs_median_station,
     IFNULL(co.label, 'Unknown') AS vs_nearby,
     ROUND(l.pct_charger) AS pct_charger, ROUND(l.pct_station) AS pct_station, ROUND(l.pct_both) AS pct_both,
@@ -171,10 +168,10 @@ lab AS (
   LEFT JOIN colour co ON co.c = l.c AND co.s = l.s
 ),
 busy AS (
-  -- hours when the chargers were together occupied at least 90% of the hour (54 of 60 minutes each)
-  SELECT h.station_id, 100 * COUNTIF(h.occupied_minutes >= 54 * h.charge_points_known) / COUNT(*) AS busy_hours_pct
-  FROM `dekart-ev-public-data.ev_charging_v1.station_hourly_occupancy` h, t
-  WHERE h.hour_utc >= t.t0 AND h.hour_utc < t.t1 AND h.charge_points_known > 0
+  -- hours in which the chargers were in use at least 90% of the hour
+  SELECT h.station_id, 100 * COUNTIF(h.estimated_utilisation >= 90) / COUNT(*) AS busy_hours_pct
+  FROM `dekart-ev-public-data.ev_charging_v1_de.station_hour` h, t
+  WHERE h.hour >= t.t0 AND h.hour < t.t1
     AND h.station_id IN (SELECT station_id FROM op)
   GROUP BY h.station_id
 ),
@@ -210,7 +207,7 @@ Unused parts of the base cost nothing: BigQuery scans only what a query uses.
 One row per operator station: the station table and the source of the charts.
 
 ```sql
-SELECT a.*, l.city, l.operator, l.owner_name, l.band, l.chargers, l.charge_point_count,
+SELECT a.*, l.city, l.operator, l.owner_name, l.chargers, l.charge_point_count,
   ROUND(l.known_days, 1) AS known_days, l.competitors,
   ROUND(l.kwh_charger_day, 1) AS kwh_charger_day, ROUND(l.kwh_station_day) AS kwh_station_day,
   ROUND(l.sessions_charger_day, 1) AS sessions_charger_day,
@@ -221,11 +218,10 @@ FROM lbl l JOIN lab a USING (station_id) LEFT JOIN busy b USING (station_id)
 
 ## pairs
 
-One row per operator station and competitor: the competitor table, and the arcs where `arc` is 1. The text columns after `to_lng` are the tooltip, as "operator vs competitor".
+One row per arc on the map, so the layer needs no filter: a DC station's 5 competitors selling the most, each competitor once. The text columns after `to_lng` are the tooltip, as "operator vs competitor".
 
 ```sql
 SELECT a.* EXCEPT (station_id, vs_nearby), p.station_id, p.competitor_id, p.competitor_operator, ROUND(p.km, 1) AS km, p.rank,
-  p.arc,
   ROUND(p.kwh_charger_day, 1) AS competitor_kwh_charger_day, ROUND(p.kwh_station_day) AS competitor_kwh_station_day,
   ROUND(p.sessions_charger_day, 1) AS competitor_sessions_charger_day, p.from_lat, p.from_lng, p.to_lat, p.to_lng,
   p.vs_this_competitor, p.competitor, p.competitor_operator AS operator,
@@ -235,11 +231,12 @@ SELECT a.* EXCEPT (station_id, vs_nearby), p.station_id, p.competitor_id, p.comp
   CONCAT(IFNULL(FORMAT('%.2f', p.price_op), 'none'), ' vs ', IFNULL(FORMAT('%.2f', p.price), 'none')) AS price_eur_kwh,
   CONCAT(IFNULL(po.places, 0), ' vs ', IFNULL(pc.places, 0)) AS places_250m,
   CONCAT(FORMAT('%.1f', p.motorway_km_op), ' vs ', FORMAT('%.1f', p.motorway_km)) AS motorway_km,
-  CONCAT(FORMAT('%.1f', p.oos_pct_op), ' vs ', FORMAT('%.1f', p.oos_pct)) AS out_of_service_pct,
+  CONCAT(IFNULL(FORMAT('%.1f', p.oos_pct_op), 'none'), ' vs ', IFNULL(FORMAT('%.1f', p.oos_pct), 'none')) AS out_of_service_pct,
   CONCAT(FORMAT('%.0f', p.kw_op), ' vs ', FORMAT('%.0f', p.kw)) AS power_kw,
   CONCAT(p.chargers_op, ' vs ', p.chargers) AS chargers
 FROM pv p JOIN lab a USING (station_id)
 LEFT JOIN places po ON po.station_id = p.station_id LEFT JOIN places pc ON pc.station_id = p.competitor_id
+WHERE p.arc = 1
 ```
 
 ## operators
