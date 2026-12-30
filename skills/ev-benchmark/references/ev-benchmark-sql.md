@@ -75,13 +75,17 @@ mw AS (
   GROUP BY n.station_id
 ),
 cp_price AS (
-  SELECT c.station_id, c.is_dc, MIN(p.price_eur_per_kwh_incl_vat) AS eur
-  FROM `dekart-ev-public-data.ev_charging_v1_de.prices` p
-  JOIN `dekart-ev-public-data.ev_charging_v1_de.charge_points` c USING (charge_point_id)
-  WHERE p.valid_to IS NULL AND p.price_eur_per_kwh_incl_vat BETWEEN 0.20 AND 1.50
-    AND p.start_time IS NULL AND p.end_time IS NULL
-    AND p.min_duration_minutes IS NULL AND p.max_duration_minutes IS NULL
-  GROUP BY c.station_id, c.charge_point_id, c.is_dc
+  -- the station's latest ad hoc price in the last seven days, without fees: the lowest over its charger powers.
+  -- A price that changes over the day is one weighted price.
+  SELECT station_id, MIN(price_eur_per_kwh) AS eur
+  FROM (
+    SELECT station_id, price_eur_per_kwh
+    FROM `dekart-ev-public-data.ev_charging_v1_de.tariff_prices_daily`
+    WHERE date >= DATE_SUB(CURRENT_DATE(), INTERVAL 6 DAY) AND kind = 'ad_hoc'
+    QUALIFY date = MAX(date) OVER (PARTITION BY station_id)
+  )
+  WHERE price_eur_per_kwh BETWEEN 0.20 AND 1.50
+  GROUP BY station_id
 ),
 oos AS (
   -- share of the known status time in the month that chargers reported out of order or inoperative
@@ -262,7 +266,7 @@ Operator stations and their shown competitors (see `pv`), in one dataset, so bot
     IFNULL(l.name, 'unnamed') AS Station, l.operator_label AS Operator,
     IFNULL(FORMAT('%.1f', l.kwh_charger_day), 'no data') AS kWh_per_charger_day,
     IFNULL(FORMAT('%.0f', l.kwh_station_day), 'no data') AS kWh_per_station_day, l.kwh_station_day,
-    IFNULL(FORMAT('%.2f', l.price), 'not published') AS Price_EUR_kWh,
+    IFNULL(FORMAT('%.2f', l.price), 'no price') AS Price_EUR_kWh,
     IFNULL(CONCAT('Unknown: ', l.why_unknown), CONCAT('vs nearby median: ', a.vs_nearby)) AS Comparison,
     l.lat AS op_lat, l.lng AS op_lng, CAST(NULL AS FLOAT64) AS comp_lat, CAST(NULL AS FLOAT64) AS comp_lng
   FROM lbl l JOIN lab a USING (station_id)
@@ -270,7 +274,7 @@ Operator stations and their shown competitors (see `pv`), in one dataset, so bot
   SELECT a.* EXCEPT (station_id, vs_nearby), NULL, p.vs_this_competitor,
     CONCAT(IFNULL(p.competitor, 'unnamed'), ', ', FORMAT('%.1f', p.km), ' km away'), p.competitor_operator,
     FORMAT('%.1f', p.kwh_charger_day), FORMAT('%.0f', p.kwh_station_day), p.kwh_station_day,
-    IFNULL(FORMAT('%.2f', p.price), 'not published'),
+    IFNULL(FORMAT('%.2f', p.price), 'no price'),
     CONCAT(t.operator, ' vs this one: ', p.vs_this_competitor),
     NULL, NULL, p.to_lat, p.to_lng
   FROM pv p JOIN lab a USING (station_id), t
